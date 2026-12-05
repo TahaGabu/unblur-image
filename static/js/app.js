@@ -19,6 +19,7 @@ const progressBar = document.querySelector("#progress-bar");
 const progressTrack = document.querySelector("#progress-track");
 const ready = document.querySelector("#ready");
 const download = document.querySelector("#download");
+let resultUrl = "";
 
 let tokensLeft = cfg.free ?? 3;
 let localUrl = "";
@@ -171,12 +172,18 @@ async function poll(id) {
     const job = await read(`/api/jobs/${id}`);
     if (job.status === "ready" && job.image_url) {
       await finishProgress();
-      if (job.original_url) before.src = job.original_url;
-      after.src = `${job.image_url}?t=${Date.now()}`;
+      // The server deletes the file as soon as it is sent, so keep it in the browser.
+      const res = await fetch(job.image_url, { cache: "no-store" });
+      if (!res.ok) throw new Error("The sharp photo could not be loaded. Please try again.");
+      const blob = await res.blob();
+      if (resultUrl) URL.revokeObjectURL(resultUrl);
+      resultUrl = URL.createObjectURL(blob);
+      after.src = resultUrl;
       after.hidden = false;
       if (ghost) ghost.hidden = true;
       if (wait) wait.hidden = true;
-      download.href = job.image_url;
+      download.href = resultUrl;
+      download.download = `sharp-photo.${blob.type.includes("png") ? "png" : blob.type.includes("webp") ? "webp" : "jpg"}`;
       ready.hidden = false;
       compare.hidden = false;
       compare.classList.remove("working");

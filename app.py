@@ -74,29 +74,36 @@ def _media_type(path: Path) -> str:
     return "application/octet-stream"
 
 
-def _cleanup_after_serve(served_path: Path, is_download: bool) -> None:
-    try:
-        # Delete the -original file immediately after it is displayed once
-        if "-original" in served_path.stem and served_path.exists():
-            served_path.unlink(missing_ok=True)
-        # Delete the upscaled image immediately if requested with ?download=1
-        elif is_download and served_path.exists():
-            base_id = served_path.stem.replace("-original", "")
-            for folder in (OUT, INBOX):
-                for leftover in folder.glob(f"{base_id}*"):
-                    leftover.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-    # Sweep any abandoned preview files older than 5 minutes (300 seconds)
-    cutoff = time.time() - 300
+def sweep_old(max_age: int = 300) -> None:
+    """Delete leftover files older than max_age seconds (safety net)."""
+    cutoff = time.time() - max_age
     for folder in (OUT, INBOX):
-        for item in folder.iterdir():
+        try:
+            items = list(folder.iterdir())
+        except OSError:
+            continue
+        for item in items:
             try:
                 if item.is_file() and item.stat().st_mtime < cutoff:
                     item.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def delete_job_files(served_path: Path) -> None:
+    """Delete the served file and every file of the same job."""
+    base_id = served_path.stem.replace("-original", "")
+    for folder in (OUT, INBOX):
+        try:
+            for leftover in folder.glob(f"{base_id}*"):
+                leftover.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _cleanup_after_serve(served_path: Path, is_download: bool) -> None:
+    delete_job_files(served_path)
+    sweep_old()
 
 
 @app.get("/media/{name}")
@@ -417,10 +424,6 @@ def run_upscale(job_id: str) -> None:
         update_order(job_id, status="working", message="Making the photo sharp…")
         saved = upscale(source, dest, scale_factor())
         original = ""
-        if source.exists():
-            public_original = OUT / f"{job_id}-original{source.suffix.lower()}"
-            public_original.write_bytes(source.read_bytes())
-            original = f"/media/{public_original.name}"
         source.unlink(missing_ok=True)  
         update_order(
             job_id,
@@ -805,4 +808,3 @@ async def policy_page(request: Request, slug: str):
             "page_id": slug,
         },
     )
-

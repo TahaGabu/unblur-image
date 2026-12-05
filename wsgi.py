@@ -15,6 +15,8 @@ if str(ROOT) not in sys.path:
 from analytics import ga_from_environ, track
 from app import (
     INBOX,
+    delete_job_files,
+    sweep_old,
     MAX_BYTES,
     OUT,
     VISITOR_COOKIE,
@@ -131,32 +133,10 @@ def _file(start_response, root: Path, relative: str, cleanup_media: bool = False
     data = path.read_bytes()
 
     if cleanup_media:
-        try:
-            # Delete -original immediately once loaded into memory
-            if "-original" in path.stem:
-                path.unlink(missing_ok=True)
-            # Delete upscaled image and matching files immediately if ?download=1 is passed
-            elif is_download:
-                base_id = path.stem.replace("-original", "")
-                for folder in (OUT, INBOX):
-                    for leftover in folder.glob(f"{base_id}*"):
-                        leftover.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-        # Sweep any abandoned preview files older than 5 minutes (300 seconds)
-        cutoff = time.time() - 300
-        for folder in (OUT, INBOX):
-            try:
-                items = list(folder.iterdir())
-            except OSError:
-                continue
-            for item in items:
-                try:
-                    if item.is_file() and item.stat().st_mtime < cutoff:
-                        item.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        # File is already in memory: delete it from disk right now,
+        # then sweep anything abandoned for more than 5 minutes.
+        delete_job_files(path)
+        sweep_old()
 
     return _send(start_response, "200 OK", data, kind)
 
@@ -221,6 +201,7 @@ def _application(environ, start_response):
     if method == "POST" and path == "/api/upscale":
         visitor_id, fresh = _visitor(environ)
         extra = [("Set-Cookie", cookie_header(visitor_id))] if fresh else None
+        sweep_old()
         try:
             filename, data = _upload(environ)
         except ValueError as exc:
