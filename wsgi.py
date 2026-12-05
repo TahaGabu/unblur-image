@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 from analytics import ga_from_environ, track
 from app import (
+    INBOX,
     MAX_BYTES,
     OUT,
     VISITOR_COOKIE,
@@ -146,7 +147,11 @@ def _file(start_response, root: Path, relative: str, cleanup_media: bool = False
         # Sweep any abandoned preview files older than 5 minutes (300 seconds)
         cutoff = time.time() - 300
         for folder in (OUT, INBOX):
-            for item in folder.iterdir():
+            try:
+                items = list(folder.iterdir())
+            except OSError:
+                continue
+            for item in items:
                 try:
                     if item.is_file() and item.stat().st_mtime < cutoff:
                         item.unlink(missing_ok=True)
