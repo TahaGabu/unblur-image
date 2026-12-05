@@ -1,4 +1,6 @@
 from __future__ import annotations
+import time
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
 
 import json
 import os
@@ -72,14 +74,40 @@ def _media_type(path: Path) -> str:
     return "application/octet-stream"
 
 
+def _cleanup_after_serve(served_path: Path, is_download: bool) -> None:
+    try:
+        # Delete the -original file immediately after it is displayed once
+        if "-original" in served_path.stem and served_path.exists():
+            served_path.unlink(missing_ok=True)
+        # Delete the upscaled image immediately if requested with ?download=1
+        elif is_download and served_path.exists():
+            base_id = served_path.stem.replace("-original", "")
+            for folder in (OUT, INBOX):
+                for leftover in folder.glob(f"{base_id}*"):
+                    leftover.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    # Sweep any abandoned preview files older than 5 minutes (300 seconds)
+    cutoff = time.time() - 300
+    for folder in (OUT, INBOX):
+        for item in folder.iterdir():
+            try:
+                if item.is_file() and item.stat().st_mtime < cutoff:
+                    item.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 @app.get("/media/{name}")
-def media_file(name: str):
+def media_file(name: str, request: Request, background_tasks: BackgroundTasks):
     path = (OUT / name).resolve()
     if path.parent != OUT.resolve() or not path.is_file():
         raise HTTPException(404, "Photo not found.")
+    is_download = request.query_params.get("download") == "1"
+    background_tasks.add_task(_cleanup_after_serve, path, is_download)
     return FileResponse(path, media_type=_media_type(path))
-templates = Jinja2Templates(directory=str(ROOT / "templates"))
-lock = threading.Lock()
+
 
 
 def _int_env(name: str, default: int) -> int:
@@ -391,6 +419,7 @@ def run_upscale(job_id: str) -> None:
             public_original = OUT / f"{job_id}-original{source.suffix.lower()}"
             public_original.write_bytes(source.read_bytes())
             original = f"/media/{public_original.name}"
+        source.unlink(missing_ok=True)  
         update_order(
             job_id,
             status="ready",
@@ -411,6 +440,7 @@ def run_upscale(job_id: str) -> None:
             },
         )
     except Exception as exc:
+        source.unlink(missing_ok=True)  
         refund_token(row.get("visitor_id") or "", row.get("ip") or "", row.get("bucket") or "")
         update_order(job_id, status="error", message=str(exc))
         track(
