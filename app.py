@@ -108,6 +108,8 @@ def media_file(name: str, request: Request, background_tasks: BackgroundTasks):
     background_tasks.add_task(_cleanup_after_serve, path, is_download)
     return FileResponse(path, media_type=_media_type(path))
 
+templates = Jinja2Templates(directory=str(ROOT / "templates"))
+lock = threading.Lock()
 
 
 def _int_env(name: str, default: int) -> int:
