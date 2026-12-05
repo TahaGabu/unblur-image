@@ -1,6 +1,7 @@
 """PythonAnywhere entry. Same shop, without the FastAPI adapter."""
 
 from __future__ import annotations
+import time
 
 import json
 import sys
@@ -105,7 +106,7 @@ def _upload(environ) -> tuple[str, bytes]:
     return "", b""
 
 
-def _file(start_response, root: Path, relative: str):
+def _file(start_response, root: Path, relative: str, cleanup_media: bool = False, is_download: bool = False):
     target = (root / relative).resolve()
     if not str(target).startswith(str(root.resolve())) or not target.is_file():
         return _json(start_response, {"detail": "Not found."}, "404 Not Found")
@@ -125,7 +126,34 @@ def _file(start_response, root: Path, relative: str):
         kind = "image/webp"
     elif path.suffix == ".html":
         kind = "text/html; charset=utf-8"
-    return _send(start_response, "200 OK", path.read_bytes(), kind)
+
+    data = path.read_bytes()
+
+    if cleanup_media:
+        try:
+            # Delete -original immediately once loaded into memory
+            if "-original" in path.stem:
+                path.unlink(missing_ok=True)
+            # Delete upscaled image and matching files immediately if ?download=1 is passed
+            elif is_download:
+                base_id = path.stem.replace("-original", "")
+                for folder in (OUT, INBOX):
+                    for leftover in folder.glob(f"{base_id}*"):
+                        leftover.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+        # Sweep any abandoned preview files older than 5 minutes (300 seconds)
+        cutoff = time.time() - 300
+        for folder in (OUT, INBOX):
+            for item in folder.iterdir():
+                try:
+                    if item.is_file() and item.stat().st_mtime < cutoff:
+                        item.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    return _send(start_response, "200 OK", data, kind)
 
 
 def application(environ, start_response):
@@ -147,7 +175,8 @@ def _application(environ, start_response):
     if method == "GET" and path.startswith("/static/"):
         return _file(start_response, STATIC, path[len("/static/"):])
     if method == "GET" and path.startswith("/media/"):
-        return _file(start_response, OUT, path[len("/media/"):])
+        is_download = "download=1" in environ.get("QUERY_STRING", "")
+        return _file(start_response, OUT, path[len("/media/"):], cleanup_media=True, is_download=is_download)
     if method == "GET" and path == "/":
         return _html(start_response, "index.html", page_context())
     if method == "GET" and path == "/sitemap.xml":
